@@ -9,8 +9,14 @@
 name: Sync app metrics
 
 on:
+  # GitHub 예약 실행은 붐비면 수 시간~하루 넘게 밀린다(2026-12 실측: 16→21→25시간,
+  # 그 바람에 12-03 스냅샷이 통째로 빠짐). 그래서 하루 4번 예약해 두고, 그날(UTC)
+  # 스냅샷이 이미 있으면 바로 끝낸다 → 하나만 제때 돌아도 하루 한 줄이 채워진다.
   schedule:
-    - cron: "30 0 * * *"   # daily 09:30 KST (sync-apps 뒤로 비켜둠)
+    - cron: "30 0 * * *"   # 09:30 KST (본 실행, sync-apps 뒤로 비켜둠)
+    - cron: "30 6 * * *"   # 15:30 KST 예비
+    - cron: "30 12 * * *"  # 21:30 KST 예비
+    - cron: "30 18 * * *"  # 03:30 KST 예비
   workflow_dispatch:
 
 permissions:
@@ -27,16 +33,32 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
+      # 예약 실행만: 오늘(UTC) 스냅샷이 이미 커밋돼 있으면 나머지를 건너뛴다.
+      # 수동 실행(workflow_dispatch)은 항상 다시 수집한다(같은 날이면 덮어씀).
+      - name: Already snapshotted today?
+        id: check
+        run: |
+          last=$(node -p "require('./data/metrics.json').updated?.slice(0,10) ?? ''" 2>/dev/null || true)
+          today=$(date -u +%Y-%m-%d)
+          if [ "${{ github.event_name }}" = "schedule" ] && [ "$last" = "$today" ]; then
+            echo "오늘($today) 스냅샷 이미 있음 — 건너뜀"
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+          fi
+
       - uses: actions/setup-node@v7
+        if: steps.check.outputs.skip != 'true'
         with:
           node-version: '22'
 
-      - run: npm install --no-audit --no-fund
+      - if: steps.check.outputs.skip != 'true'
+        run: npm install --no-audit --no-fund
 
       - name: Snapshot metrics
+        if: steps.check.outputs.skip != 'true'
         run: npm run metrics
 
       - name: Commit if changed
+        if: steps.check.outputs.skip != 'true'
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
