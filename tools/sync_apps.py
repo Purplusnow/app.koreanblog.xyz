@@ -36,6 +36,9 @@ EXCLUDE = {
     "com.koreanblog.btcreport", "com.koreanblog.fxwebview",  # gone from Play (404) 2026-11
 }
 
+# Package namespaces we publish under (used to spot apps past the dev page's 20).
+OUR_PREFIXES = ("com.purplusnow.", "com.secondact.", "com.koreanblog.")
+
 # site locale -> (play hl, gl)
 LOCALES = {
     "en": ("en", "US"), "ko": ("ko", "KR"), "ja": ("ja", "JP"), "zh": ("zh-TW", "TW"),
@@ -73,6 +76,19 @@ def details(pkg, hl="en", gl="US"):
 def dev_packages(dev_url):
     t = get(dev_url + "&hl=en&gl=US")
     return list(dict.fromkeys(re.findall(r"details\?id=([A-Za-z0-9_.]+)", t)))
+
+
+def related_packages(t):
+    """Packages linked from a detail page in one of our package namespaces."""
+    return [p for p in dict.fromkeys(re.findall(r"details\?id=([A-Za-z0-9_.]+)", t))
+            if p.startswith(OUR_PREFIXES)]
+
+
+def is_ours(pkg, dev_id):
+    try:
+        return f"developer?id={dev_id}" in details(pkg)
+    except Exception:
+        return False
 
 
 def parse_downloads(t):
@@ -241,10 +257,14 @@ def main():
     apps = data["apps"]
     known = {a["package"] for a in apps}
     changed = False
+    # The developer page only renders its first 20 apps. Apps past that are
+    # picked up from the "More by" links on our own apps' detail pages.
+    more = []
 
     for a in apps:
         try:
             t = details(a["package"])
+            more += related_packages(t)
         except Exception as e:  # app removed from Play, network blip, ...
             print(f"skip {a['package']}: {e}")
             continue
@@ -258,8 +278,11 @@ def main():
         if refresh and refresh_app(a, t, dry, images):
             changed = True
 
-    for pkg in dev_packages(data["developerUrl"]):
+    dev_id = data["developerUrl"].split("id=")[1].split("&")[0]
+    for pkg in dict.fromkeys(dev_packages(data["developerUrl"]) + more):
         if pkg in known or pkg in EXCLUDE:
+            continue
+        if pkg in more and not is_ours(pkg, dev_id):
             continue
         print(f"new app: {pkg}")
         if dry:
